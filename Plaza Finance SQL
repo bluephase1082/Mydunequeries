@@ -1,0 +1,223 @@
+UNIQUE HOLDERS
+WITH balances AS (
+  SELECT
+    to_hex(address) AS holder_address,
+    CASE
+      WHEN token_address = 0x091a5abe6616e26268e5eecff256c2212fce2707 THEN 'bondETH'
+      WHEN token_address = 0x091a5a1e3aa8b96ab0fb0bc217f5e60ec4c611a0 THEN 'levETH'
+    END AS token_name
+  FROM tokens_base.balances
+  WHERE token_address IN (
+    0x091a5abe6616e26268e5eecff256c2212fce2707, -- bondETH
+    0x091a5a1e3aa8b96ab0fb0bc217f5e60ec4c611a0  -- levETH
+  )
+    AND balance > 0
+),
+
+holders_grouped AS (
+  SELECT
+    holder_address,
+    COUNT(DISTINCT token_name) AS token_count,
+    MAX(CASE WHEN token_name = 'bondETH' THEN 1 ELSE 0 END) AS holds_bond,
+    MAX(CASE WHEN token_name = 'levETH' THEN 1 ELSE 0 END) AS holds_lev
+  FROM balances
+  GROUP BY holder_address
+)
+
+SELECT
+  COUNT(*) FILTER (WHERE holds_bond = 1) AS holders_of_bond,
+  COUNT(*) FILTER (WHERE holds_lev = 1) AS holders_of_lev,
+  COUNT(*) FILTER (WHERE token_count = 2) AS holders_of_both,
+  COUNT(*) FILTER (WHERE token_count = 1 AND holds_bond = 1) AS holders_of_bond_only,
+  COUNT(*) FILTER (WHERE token_count = 1 AND holds_lev = 1) AS holders_of_lev_only
+FROM holders_grouped;
+
+UNIQUE USERS
+SELECT
+  COUNT(DISTINCT address) AS unique_users
+FROM (
+  SELECT "from" AS address
+  FROM tokens.transfers
+  WHERE
+    blockchain = 'base'
+    AND contract_address IN (
+      0x091A5Abe6616e26268e5eEcFF256c2212fcE2707, -- bondETH
+      0x091A5A1e3aa8B96Ab0FB0bC217F5E60Ec4C611a0  -- levETH
+    )
+  UNION
+  SELECT "to" AS address
+  FROM tokens.transfers
+  WHERE
+    blockchain = 'base'
+    AND contract_address IN (
+      0x091A5Abe6616e26268e5eEcFF256c2212fcE2707, -- bondETH
+      0x091A5A1e3aa8B96Ab0FB0bC217F5E60Ec4C611a0  -- levETH
+    )
+) AS user_addresses;
+
+DAILY ACTIVE USERS
+
+SELECT
+  block_date,
+  COUNT(DISTINCT "from") + COUNT(DISTINCT "to") AS unique_active_users
+FROM tokens.transfers
+WHERE
+  blockchain = 'base' AND 
+  contract_address IN (
+    0x091a5abe6616e26268e5eecff256c2212fce2707, -- bondETH
+    0x091a5a1e3aa8b96ab0fb0bc217f5e60ec4c611a0  -- levETH
+  )
+GROUP BY
+  block_date
+ORDER BY
+  block_date DESC;
+
+WEEKLY ACTIVE USERS
+
+SELECT
+  DATE_TRUNC('week', block_date) AS week_start,
+  COUNT(DISTINCT "from") + COUNT(DISTINCT "to") AS unique_active_users
+FROM tokens.transfers
+WHERE
+  blockchain = 'base' AND 
+  contract_address IN (
+    0x091a5abe6616e26268e5eecff256c2212fce2707, -- bondETH
+    0x091a5a1e3aa8b96ab0fb0bc217f5e60ec4c611a0  -- levETH
+  )
+GROUP BY
+  1
+ORDER BY
+  week_start DESC
+
+TOP LEVETH HOLDERS
+
+WITH transfers_with_direction AS (
+  SELECT
+    "to" AS address,
+    symbol,
+    amount AS amount_in,
+    0 AS amount_out
+  FROM tokens.transfers
+  WHERE
+    contract_address = 0x091A5A1e3aa8B96Ab0FB0bC217F5E60Ec4C611a0
+    AND blockchain = 'base'
+  UNION ALL
+  SELECT
+    "from" AS address,
+    symbol,
+    0 AS amount_in,
+    amount AS amount_out
+  FROM tokens.transfers
+  WHERE
+    contract_address = 0x091A5A1e3aa8B96Ab0FB0bC217F5E60Ec4C611a0
+    AND blockchain = 'base'
+), holder_balances AS (
+  SELECT
+    address,
+    symbol,
+    SUM(amount_in) - SUM(amount_out) AS balance
+  FROM transfers_with_direction
+  GROUP BY
+    address,
+    symbol
+)
+SELECT
+  holder_balances.symbol,
+  address,
+  balance,
+  balance * price_usd AS balance_usd,
+  ROW_NUMBER() OVER (PARTITION BY holder_balances.symbol ORDER BY balance DESC) AS rank
+FROM holder_balances
+JOIN (
+  SELECT
+    symbol,
+    contract_address,
+    price_usd
+  FROM (
+    SELECT
+      symbol,
+      contract_address,
+      FIRST_VALUE(price_usd) OVER (PARTITION BY symbol ORDER BY block_time DESC) AS price_usd,
+      ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY block_time DESC) AS _w,
+      block_time
+    FROM tokens.transfers
+    WHERE
+      contract_address = 0x091A5A1e3aa8B96Ab0FB0bC217F5E60Ec4C611a0
+      AND blockchain = 'base'
+  ) AS _t
+  WHERE
+    _w = 1
+) AS prices
+  ON holder_balances.symbol = prices.symbol
+WHERE
+  balance > 0
+ORDER BY
+  holder_balances.symbol,
+  balance DESC
+LIMIT 20
+
+
+BONDETH LEV 
+
+WITH bondeth_transfers AS (
+  SELECT
+    "to" AS address,
+    amount AS amount_in,
+    0 AS amount_out
+  FROM tokens.transfers
+  WHERE contract_address = 0x091A5Abe6616e26268e5eEcFF256c2212fcE2707
+    AND blockchain = 'base'
+
+  UNION ALL
+
+  SELECT
+    "from" AS address,
+    0 AS amount_in,
+    amount AS amount_out
+  FROM tokens.transfers
+  WHERE contract_address = 0x091A5Abe6616e26268e5eEcFF256c2212fcE2707
+    AND blockchain = 'base'
+),
+holder_balances AS (
+  SELECT
+    address,
+    SUM(amount_in) - SUM(amount_out) AS balance
+  FROM bondeth_transfers
+  GROUP BY address
+)
+SELECT
+  address,
+  balance
+FROM holder_balances
+WHERE balance > 0
+ORDER BY balance DESC
+LIMIT 20;
+
+
+TOP PAIRS ON AERODROME
+
+SELECT
+  DATE_TRUNC('week', TRY_CAST(block_date AS DATE)) AS trade_week,
+  token_pair,
+  COUNT(*) AS trade_count,
+  SUM(amount_usd) AS weekly_volume_usd
+FROM dex.trades
+WHERE
+  blockchain = 'base'
+  AND project = 'aerodrome'
+  AND (
+    token_bought_address IN (
+      0x091A5Abe6616e26268e5eEcFF256c2212fcE2707, -- bondETH
+      0x091A5A1e3aa8B96Ab0FB0bC217F5E60Ec4C611a0  -- levETH
+    )
+    OR token_sold_address IN (
+      0x091A5Abe6616e26268e5eEcFF256c2212fcE2707, -- bondETH
+      0x091A5A1e3aa8B96Ab0FB0bC217F5E60Ec4C611a0  -- levETH
+    )
+  )
+GROUP BY
+  1,
+  token_pair
+ORDER BY
+  trade_week DESC,
+  weekly_volume_usd DESC
